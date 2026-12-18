@@ -5,7 +5,7 @@ import * as fs from 'fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
-import { readSafe3mfArchive } from './safety/archive.js';
+import { loadSafe3mfArchive, readSafe3mfArchive } from './safety/archive.js';
 
 // Parses Bambu Studio's JSON config data
 function parseBambuJSONConfig(jsonData: any): Partial<BambuSlicerConfig> {
@@ -84,7 +84,7 @@ const SLICER_SETTINGS_FILES = [
 
 /** Whether a 3MF carries a slicer settings file at all (readable or not). */
 export async function hasSlicerSettingsFile(filePath: string): Promise<boolean> {
-    const zip = await JSZip.loadAsync(await fs.readFile(filePath));
+    const zip = await (await readSafe3mfArchive(filePath)).zip;
     return SLICER_SETTINGS_FILES.some(name => zip.file(name));
 }
 
@@ -214,7 +214,7 @@ export async function parse3MF(filePath: string): Promise<ThreeMFData> {
     console.error(`Parsing 3MF file: ${filePath}`);
     try {
         const data = await fs.readFile(filePath);
-        const zip = await JSZip.loadAsync(data);
+        const zip = await loadSafe3mfArchive(data);
 
         // List files for debugging
         // const fileList = Object.keys(zip.files);
@@ -243,7 +243,7 @@ export async function parse3MF(filePath: string): Promise<ThreeMFData> {
 /** Whether a 3MF carries its own Bambu Studio/Orca process (a designer's project, not a bare mesh archive). */
 export async function hasBambuProjectSettings(filePath: string): Promise<boolean> {
     try {
-        const zip = await JSZip.loadAsync(await fs.readFile(filePath));
+        const zip = await (await readSafe3mfArchive(filePath)).zip;
         const settings = zip.file('Metadata/project_settings.config');
         if (!settings) return false;
         const parsed = JSON.parse(await settings.async('string'));
@@ -275,8 +275,7 @@ export async function extractBambuTemplateSettings(
     outputDir: string,
     options: { keep?: boolean } = {}
 ): Promise<string> {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const { zip } = await readSafe3mfArchive(filePath);
     const potentialFiles = SLICER_SETTINGS_FILES;
 
     for (const name of potentialFiles) {
@@ -324,8 +323,7 @@ export async function analyzeCollarCharm3MF(
     filePath: string,
     plateIndex: number = 0
 ): Promise<CollarCharmAnalysis> {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const { zip } = await readSafe3mfArchive(filePath);
     const plateName = `Metadata/plate_${plateIndex + 1}.json`;
     const plateFile = zip.file(plateName);
 
@@ -422,8 +420,7 @@ export async function analyze3MFAmsRequirements(
     filePath: string,
     plateIndex: number = 0
 ): Promise<ThreeMFAmsRequirements> {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const { zip } = await readSafe3mfArchive(filePath);
     const plateNumber = plateIndex + 1;
     const plateName = `Metadata/plate_${plateNumber}.json`;
     const plateFile = zip.file(plateName);

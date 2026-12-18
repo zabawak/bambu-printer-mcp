@@ -110,9 +110,16 @@ using StartSendGcodeToSdcardFn = int (*)(void *, BBL::PrintParams, BBL::OnUpdate
 
 std::mutex output_mutex;
 
+// One protocol record per line. Text from the plug-in or the printer may carry line breaks; written as
+// they are, the rest would read as a record of its own (a result, a dispatch request) to the host.
 void outputLine(const std::string &line) {
+    std::string safe(line);
+    for (char &character : safe) {
+        const unsigned char code = static_cast<unsigned char>(character);
+        if (code < 0x20 || code == 0x7f) character = ' ';
+    }
     std::lock_guard<std::mutex> lock(output_mutex);
-    std::cout << line << std::endl;
+    std::cout << safe << std::endl;
 }
 
 // End a one-shot run once the plug-in's own cleanup (destroy_agent) is done.

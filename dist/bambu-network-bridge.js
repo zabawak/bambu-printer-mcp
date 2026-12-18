@@ -73,7 +73,7 @@ export function prepareBambuNetworkCertDir(configDir, env = process.env) {
     const certDir = bambuNetworkCertDir(configDir, env);
     if (trimEnv(env.BAMBU_NETWORK_CERT_DIR))
         return certDir;
-    fs.mkdirSync(certDir, { recursive: true });
+    fs.mkdirSync(certDir, { recursive: true, mode: 0o700 });
     for (const [name, { sha256, base64 }] of Object.entries(BAMBU_NETWORK_CERTIFICATES)) {
         const content = Buffer.from(base64, "base64");
         if (createHash("sha256").update(content).digest("hex") !== sha256)
@@ -171,7 +171,7 @@ function clearStaleSnapshots(root, now = Date.now()) {
  * written to, and the certificate folder.
  */
 export function bridgeContainerMounts(configDir, env = process.env) {
-    fs.mkdirSync(configDir, { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
     const folders = [path.resolve(configDir)];
     const snapshots = bridgeSnapshotRoot(env);
     if (snapshots)
@@ -179,7 +179,7 @@ export function bridgeContainerMounts(configDir, env = process.env) {
     const certDir = trimEnv(env.BAMBU_NETWORK_CERT_DIR);
     if (certDir) {
         // Made here, so Docker doesn't create it (as root, inside the VM) for the mount.
-        fs.mkdirSync(certDir, { recursive: true });
+        fs.mkdirSync(certDir, { recursive: true, mode: 0o700 });
         folders.push(path.resolve(certDir));
     }
     const unique = [...new Set(folders)].filter((dir, _i, all) => !all.some(other => other !== dir && dir.startsWith(other + path.sep)));
@@ -283,7 +283,7 @@ export function bambuNetworkClientHeaders(configDir, env = process.env) {
     if (!deviceId) {
         deviceId = randomUUID();
         try {
-            fs.mkdirSync(configDir, { recursive: true });
+            fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
             fs.writeFileSync(idFile, `${deviceId}\n`, { mode: 0o600 });
         }
         catch { /* still send this run's id */ }
@@ -539,7 +539,7 @@ export class BambuNetworkBridge {
         if (this.agentId !== undefined && this.agentKey === key) {
             return { agent: this.agentId, handshake: this.handshake };
         }
-        fs.mkdirSync(configDir, { recursive: true });
+        fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
         prepareBambuNetworkCertDir(configDir);
         this.handshake = await this.request("bridge.handshake", {}, options);
         assertBridgeOk(this.handshake, "bridge.handshake");

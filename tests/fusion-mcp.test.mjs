@@ -89,7 +89,7 @@ test("Fusion proxy preserves polymorphic content while typed tools advertise out
   }
   assert.equal(tools.find((tool) => tool.name === "fusion_mcp_call").outputSchema, undefined);
   assert.equal(FUSION_MCP_PIN, "86a3016a5a5b");
-  assert.deepEqual(FUSION_MCP_DEFAULT_ARGS, ["--from", "git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b", "fusion360-mcp-server", "--mode", "socket"]);
+  assert.deepEqual(FUSION_MCP_DEFAULT_ARGS, ["--from", "git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b4a705228acc2f3b75aff7dcfd758", "fusion360-mcp-server", "--mode", "socket"]);
   assert.match(tools.find((tool) => tool.name === "fusion_mcp_status").description, /86a3016a5a5b/);
 });
 

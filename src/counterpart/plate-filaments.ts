@@ -9,6 +9,7 @@
  *   - each volume's ModelVolume::get_extruders (src/libslic3r/Model.cpp:3357-3412): negative parts, support blockers
  *     and enforcers print nothing; the volume's painted states (mmu_segmentation, `paint_color`); the volume's own
  *     extruder after import (bbs_3mf.cpp:2363-2387 discards a lone volume's extruder), unless paint covers
+import { scannedXml } from "../slicer/3mf-xml.js";
  *     every facet of a model part or all three features use other filaments;
  *   - the object's layer-range extruders (Metadata/layer_config_ranges.xml, by 1-based model object index);
  *   - the slicer resolves wall, solid and sparse infill individually, even with separate_filaments_for_features off;
@@ -21,6 +22,7 @@
  *
  * Only bounded metadata and mesh text are read; nothing is extracted or run.
  */
+import { scannedXml } from "../slicer/3mf-xml.js";
 import type JSZip from "jszip";
 
 export interface PlateFilament {
@@ -71,6 +73,7 @@ const metadataOf = (block: string): Settings => new Map([...block.matchAll(/<met
 
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings: string): ObjectEntry[] {
+  scannedXml(settings, "Metadata/model_settings.config", ["object", "part"]);
   return [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
     // A part may be self-closing (<part id="1" subtype="normal_part"/>): it has no settings of its own.
     const parts = [...match[2].matchAll(/<part\b([^>]*?)(?:\/>|>([\s\S]*?)<\/part>)/g)].map(part => {
@@ -154,7 +157,7 @@ async function readPainting(zip: JSZip, paths: Set<string>, limits: PaintLimits)
     const bytes = await file.async("nodebuffer");
     if (bytes.length > limits.meshBytes || (total += bytes.length) > limits.totalBytes) { unread.add(path); continue; }
     if (!bytes.includes("paint_color=\"")) continue;
-    const text = bytes.toString("utf8");
+    const text = scannedXml(bytes.toString("utf8"), path, ["object"]);
     for (const object of text.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
       const paint: MeshPaint = { states: new Set(), ownFilament: false };
       for (const triangle of object[2].matchAll(/<triangle\b([^>]*)\/?>/g)) {
@@ -204,7 +207,9 @@ async function configText(zip: JSZip, name: string) {
   if (!file) return "";
   const bytes = await file.async("nodebuffer");
   if (bytes.length > MAX_TEXT_BYTES) throw new Error(`${name} is too large to read.`);
-  return bytes.toString("utf8");
+  // project_settings.config is JSON, whose strings may hold any character.
+  if (name.endsWith("project_settings.config")) return bytes.toString("utf8");
+  return scannedXml(bytes.toString("utf8"), name, ["object", "plate", "part"]);
 }
 
 export async function studioSettings(zip: JSZip, model: string) {
@@ -239,6 +244,7 @@ export async function plateFilaments(zip: JSZip, settings: string, model: string
   const componentCounts = new Map<string, Map<string, number>>();
   const modelNames = new Map<string, string>();
   // An <object .../> closes itself: its (empty) body never runs on into the next object's.
+  scannedXml(model, "3D/3dmodel.model", ["object"]);
   for (const object of model.matchAll(/<(?:\w+:)?object\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?object>)/g)) {
     const objectId = /\bid="(\d+)"/.exec(object[1])?.[1];
     if (!objectId) continue;

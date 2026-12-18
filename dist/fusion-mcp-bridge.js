@@ -31,7 +31,8 @@ export const FUSION_MCP_PIN = FUSION_ADDIN_COMMIT.slice(0, 12);
 /** PRD §8.9: Blender's MCP add-on holds the add-in's own default, 9876, so Counterpart's Fusion uses 9877. */
 export const FUSION_ADDIN_DEFAULT_PORT = 9877;
 export const FUSION_MCP_DEFAULT_ARGS = Object.freeze([
-    "--from", `git+https://github.com/${FUSION_ADDIN_REPOSITORY}@${FUSION_MCP_PIN}`,
+    // The full commit id: an abbreviated one also resolves to a branch or tag of that name, which can move.
+    "--from", `git+https://github.com/${FUSION_ADDIN_REPOSITORY}@${FUSION_ADDIN_COMMIT}`,
     "fusion360-mcp-server", "--mode", "socket",
 ]);
 const DEFAULT_TIMEOUT_MS = 180000;

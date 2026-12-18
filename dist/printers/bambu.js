@@ -18,7 +18,9 @@ import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
 import fs from "node:fs/promises";
-import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { Transform } from "node:stream";
+import { finished } from "node:stream/promises";
+import { createReadStream, createWriteStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { readSafe3mfArchive } from "../safety/archive.js";
@@ -31,6 +33,7 @@ import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, d
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
+import { deviceText, saveNewSnapshot, snapshotSavePath } from "../safety/local-paths.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount } from "../studio-print-options.js";
 import { Client as FTPClient } from "basic-ftp";
 import { pinProxiedFtps } from "./ftp-proxy.js";
@@ -60,6 +63,7 @@ function loadClientCreds() {
 }
 const CLIENT_CREDS = loadClientCreds();
 const COMMAND_SETTLE_MS = 300;
+const FTP_DOWNLOAD_DEADLINE_MS = 30 * 60000;
 /** set_ams_slot read-back: how long to wait for the slot to show the new filament, and how often to ask. */
 const AMS_SLOT_READBACK_MS = 10000;
 const AMS_SLOT_READBACK_INTERVAL_MS = 1000;
@@ -1545,7 +1549,7 @@ export class BambuImplementation {
             }
             const bytesVerified = "verified" in reread;
             assertActive();
-            await this.confirmHardwareAction(`Resume ${jobName} on ${checked.model.toUpperCase()} (${serial})? It reheats to its targets (peak nozzle ${checked.maxNozzleTemperature}°C, ` +
+            await this.confirmHardwareAction(`Resume ${deviceText(jobName)} on ${checked.model.toUpperCase()} (${serial})? It reheats to its targets (peak nozzle ${checked.maxNozzleTemperature}°C, ` +
                 `bed ${checked.maxBedTemperature}°C, chamber ${checked.maxChamberTemperature}°C) and moves. Materials: ${checked.materials.length ? checked.materials.join(", ") : "none declared"}. ` +
                 `File SHA-256: ${checked.sha256}${"verified" in reread ? ` (re-read from the printer${reread.verified === checked.remotePath ? "" : ` as its extracted plate ${reread.verified}`})` : ` (Bambu's plug-in placed the file, and it could not be re-read over FTPS: ${unread}; matched by its unique name)`}. ` +
                 "Confirm the nozzle path is clear and the filament is still loaded.", false, 
@@ -1630,7 +1634,7 @@ export class BambuImplementation {
             const sameJob = (status) => status.model === initialStatus.model && status.observedSerial === initialStatus.observedSerial &&
                 printJobIdentity(status.raw) === confirmedJob;
             const jobName = initialStatus.raw.subtask_name || initialStatus.raw.gcode_file;
-            await this.confirmHardwareAction(`Clear reported hardware errors on ${serial}: ${codes.map(describeHmsKey).join(", ") || "no active codes"}?${jobName ? ` Current job: ${String(jobName)}.` : ""} Inspect the printer and resolve the physical cause first. Confirm only after correcting the fault.`, true);
+            await this.confirmHardwareAction(`Clear reported hardware errors on ${serial}: ${codes.map(describeHmsKey).join(", ") || "no active codes"}?${jobName ? ` Current job: ${deviceText(jobName)}.` : ""} Inspect the printer and resolve the physical cause first. Confirm only after correcting the fault.`, true);
             const beforeDispatch = async () => {
                 assertActive();
                 const currentStatus = await this.getSafetyStatus(host, serial, token);
@@ -1835,7 +1839,7 @@ export class BambuImplementation {
             throw new Error("Unsupported fan. Use one of: part, auxiliary, chamber, 1, 2, 3.");
         }
         const targetSpeed = Math.round(speed);
-        if (targetSpeed < 0 || targetSpeed > 100) {
+        if (!Number.isFinite(targetSpeed) || targetSpeed < 0 || targetSpeed > 100) {
             throw new Error("Fan speed must be between 0 and 100 percent.");
         }
         const printer = await this.controlPrinter(host, serial, token);
@@ -2362,6 +2366,7 @@ export class BambuImplementation {
     async ftpDownload(host, token, remotePath, localPath) {
         assertBambuToken(token);
         const client = new FTPClient(15000);
+        let deadline;
         try {
             await client.access({ host, port: 990, user: "bblp", password: token, secure: "implicit", secureOptions: ftpsSecureOptions(host) });
             pinProxiedFtps(client, host);
@@ -2369,9 +2374,24 @@ export class BambuImplementation {
             const size = await client.size(`/${remotePath}`);
             if (!Number.isFinite(size) || size <= 0 || size > 512 * 1024 * 1024)
                 throw new Error("Remote print file is empty or exceeds the 512 MiB inspection limit.");
-            await client.downloadTo(localPath, `/${remotePath}`);
+            // SIZE is the printer's claim. Count what actually arrives and stop at that size, within a deadline,
+            // so a device that keeps sending cannot fill the disk or hold the operation open.
+            let received = 0;
+            const limiter = new Transform({ transform(chunk, _encoding, done) {
+                    received += chunk.length;
+                    if (received > size)
+                        done(new Error("Remote print file sent more bytes than its reported size."));
+                    else
+                        done(null, chunk);
+                } });
+            const file = createWriteStream(localPath, { mode: 0o600 });
+            const written = finished(limiter.pipe(file));
+            limiter.once("error", error => file.destroy(error));
+            deadline = setTimeout(() => { limiter.destroy(new Error("Remote print file download timed out.")); client.close(); }, FTP_DOWNLOAD_DEADLINE_MS);
+            await Promise.all([client.downloadTo(limiter, `/${remotePath}`), written]);
         }
         finally {
+            clearTimeout(deadline);
             client.close();
         }
     }
@@ -2429,16 +2449,17 @@ export class BambuImplementation {
     async cameraSnapshot(host, serial, token, options = {}) {
         const timeoutMs = options.timeoutMs ?? 8000;
         assertSupportedTarget(serial, options.bambuModel);
+        if (options.savePath)
+            snapshotSavePath(options.savePath);
         const stream = this.cameraStreams.get(JSON.stringify([host, serial]));
         if (stream && !stream.stopped) {
             const frame = await snapshotFrame(stream, timeoutMs, options.capturedAfter);
             if (frame.status !== "frame" || !frame.base64)
                 throw new Error("The active camera stream has not produced a live frame");
             const jpeg = Buffer.from(frame.base64, "base64");
-            if (options.savePath)
-                await (await import("node:fs/promises")).writeFile(options.savePath, jpeg);
+            const savedTo = options.savePath ? await saveNewSnapshot(options.savePath, jpeg) : undefined;
             return { status: "success", format: "image/jpeg", sizeBytes: jpeg.length, base64: jpeg.toString("base64"), transport: stream.transport, capturedAt: frame.capturedAt,
-                ...(options.savePath ? { savedTo: options.savePath } : {}) };
+                ...(savedTo ? { savedTo } : {}) };
         }
         const model = (options.bambuModel ?? "").toLowerCase();
         const RTSP_MODELS = RTSP_CAMERA_MODELS;
@@ -2455,11 +2476,8 @@ export class BambuImplementation {
                 base64: jpeg.toString("base64"),
                 transport: "rtsps-322",
             };
-            if (options.savePath) {
-                const fsSync = await import("node:fs");
-                fsSync.writeFileSync(options.savePath, jpeg);
-                result.savedTo = options.savePath;
-            }
+            if (options.savePath)
+                result.savedTo = await saveNewSnapshot(options.savePath, jpeg);
             return result;
         }
         if (model && !TCP_CAMERA_MODELS.has(model)) {
@@ -2474,11 +2492,8 @@ export class BambuImplementation {
             base64: jpeg.toString("base64"),
             transport: "tcp-6000",
         };
-        if (options.savePath) {
-            const fsSync = await import("node:fs");
-            fsSync.writeFileSync(options.savePath, jpeg);
-            result.savedTo = options.savePath;
-        }
+        if (options.savePath)
+            result.savedTo = await saveNewSnapshot(options.savePath, jpeg);
         return result;
     }
     /**
@@ -2505,7 +2520,9 @@ export class BambuImplementation {
         const pathMod = await import("node:path");
         const { spawn } = await import("node:child_process");
         const deadline = Date.now() + timeoutMs;
-        const tmpOut = pathMod.join(os.tmpdir(), `bambu-snap-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
+        // A private directory: other local users cannot pre-plant the output name ffmpeg -y would follow.
+        const tmpDir = fsSync.mkdtempSync(pathMod.join(os.tmpdir(), "bambu-snap-"));
+        const tmpOut = pathMod.join(tmpDir, "frame.jpg");
         const url = `rtsps://bblp:${encodeURIComponent(token)}@${host}:322/streaming/live/1`;
         const bin = ffmpegPath ?? "ffmpeg";
         // Note: ffmpeg's `-stimeout` was removed in 8.0 and renamed across the
@@ -2576,7 +2593,10 @@ export class BambuImplementation {
                     reject(err);
                 }
             });
-        });
+        }).finally(() => { try {
+            fsSync.rmSync(tmpDir, { recursive: true, force: true });
+        }
+        catch { /* ignore */ } });
     }
     /**
      * Open the TLS-on-6000 socket, send the 80-byte auth packet, and return
@@ -2657,6 +2677,11 @@ export class BambuImplementation {
         const normalizedFileName = filename.replace(/^\/+/, "");
         if (normalizedFileName.length === 0) {
             throw new Error("delete_printer_file: filename is required.");
+        }
+        // The same characters the upload and start paths refuse: none of them belongs in an FTP command line.
+        // eslint-disable-next-line no-control-regex
+        if (/[\u0000-\u001f\u007f\\]/.test(normalizedFileName)) {
+            throw new Error("delete_printer_file: filename contains control characters or a backslash.");
         }
         if (normalizedFileName.split("/").some((seg) => seg === "..")) {
             throw new Error(`delete_printer_file: path traversal segments are not allowed (got "${filename}").`);

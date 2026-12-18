@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { scannedXml } from "../slicer/3mf-xml.js";
 import { loadSafe3mfArchive, readBoundedPrintFile } from "../safety/archive.js";
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from "../slicer/slicer-messages.js";
 const number = (value) => {
@@ -77,7 +78,7 @@ async function readFacts(filePath, plateIndex) {
     if (gcode)
         settings = { ...headerSettings(gcode.subarray(0, 64 * 1024).toString("latin1")), ...settings };
     let estimate;
-    const info = await text("Metadata/slice_info.config");
+    const info = scannedXml(await text("Metadata/slice_info.config") ?? "", "Metadata/slice_info.config", ["plate"]);
     const plate = info?.match(/<plate(?:\s[^>]*)?>[\s\S]*?<\/plate>/g)
         ?.find(block => new RegExp(`<metadata\\s+key=["']index["']\\s+value=["']${plateIndex + 1}["']`).test(block));
     if (plate) {

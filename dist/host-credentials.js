@@ -63,6 +63,12 @@ export function resolveBambuHostCredentials(input) {
     const host = rawHost || input.defaultHost;
     const explicitSerial = input.requestedSerial !== undefined && input.requestedSerial !== null ? String(input.requestedSerial) : "";
     const explicitToken = input.requestedToken !== undefined && input.requestedToken !== null ? String(input.requestedToken) : "";
+    // The configured host is trusted as written. A host named by a call is dialled on the printer ports and placed
+    // in the camera URL, so it must be a bare name or address: no port, path, credentials or URL.
+    // Without a caller-supplied access code nothing is dialled: the missing-code refusal answers first.
+    if (!sameDefaultHost && explicitToken && !/^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,252})|\[?[0-9A-Fa-f:.]{2,45}\]?)$/.test(host)) {
+        throw new Error("host must be a bare printer hostname or IP address.");
+    }
     return {
         host,
         bambuSerial: explicitSerial || (sameDefaultHost ? input.defaultSerial : ""),

@@ -8,6 +8,7 @@
  * is one plate. Only bounded metadata is read; nothing is extracted or run.
  */
 import { readSafe3mfArchive } from "../safety/archive.js";
+import { scannedXml } from "../slicer/3mf-xml.js";
 import { PAINT_LIMITS, plateFilaments } from "./plate-filaments.js";
 /** For the settings and plate files; the model file can be large and is only scanned. */
 const MAX_METADATA_BYTES = 8 * 1024 * 1024;
@@ -43,7 +44,7 @@ export async function listModelPlates(filePath, options = {}) {
         result.designer = metadata.get("Designer");
     if (metadata.get("License"))
         result.licence = metadata.get("License");
-    const settings = await text("Metadata/model_settings.config");
+    const settings = scannedXml(await text("Metadata/model_settings.config"), "Metadata/model_settings.config", ["object", "plate", "part"]);
     const objects = new Map([...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
         const name = /<metadata\s+key="name"\s+value="([^"]*)"/.exec(match[2]);
         return [match[1], words(name?.[1] ?? "")];

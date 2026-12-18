@@ -1,3 +1,4 @@
+import { loadSafe3mfArchive, readSafe3mfArchive } from "../safety/archive.js";
 import { normalize3mfMetadata } from "../slicer/3mf-xml.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
 import * as THREE from 'three';
@@ -771,9 +772,18 @@ export class STLManipulator extends EventEmitter {
     const isolate = (filePath: string, label: string): string => {
       const profile = this.readJsonFile(filePath);
       const foreign = machineKeys.filter(key => Object.prototype.hasOwnProperty.call(profile, key));
-      if (foreign.length === 0) return filePath;
+      // post_process names programs the slicer runs on the result. A profile or template handed to a call
+      // (often someone else's project) must not choose programs for this computer.
+      const scripts = ([] as unknown[]).concat(profile.post_process ?? []).some(entry => String(entry ?? '').trim() !== '');
+      const dropScripts = scripts && !/^(?:1|true|yes|on)$/i.test(process.env.BAMBU_ALLOW_POST_PROCESS?.trim() ?? '');
+      if (foreign.length === 0 && !dropScripts) return filePath;
       const isolated = { ...profile };
       for (const key of foreign) delete isolated[key];
+      if (dropScripts) {
+        delete isolated.post_process;
+        console.error(`Ignoring post-processing scripts in ${label} profile ${filePath}. Set BAMBU_ALLOW_POST_PROCESS=1 to keep them.`);
+      }
+      if (foreign.length === 0) return this.writeTempJson(path.basename(filePath, '.json'), `${label}_without_scripts`, isolated);
       console.error(
         `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
         `(the selected machine preset owns them): ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}`
@@ -794,7 +804,7 @@ export class STLManipulator extends EventEmitter {
   ): Promise<BambuSettingsBundle> {
     if (!inputPath.toLowerCase().endsWith('.3mf') || bundle.filamentPaths.length === 0) return bundle;
     const JSZip = (await import('jszip')).default;
-    const zip = await JSZip.loadAsync(await fs.promises.readFile(inputPath));
+    const zip = await (await readSafe3mfArchive(inputPath)).zip;
     const file = zip.file('Metadata/project_settings.config');
     // Geometry-only 3MFs have no embedded filament slots.
     if (!file) return bundle;
@@ -966,7 +976,7 @@ export class STLManipulator extends EventEmitter {
   }> {
     const JSZip = (await import('jszip')).default;
     const data = fs.readFileSync(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const zip = await loadSafe3mfArchive(data);
 
     // Find all object model files
     const objectFiles = Object.keys(zip.files).filter(

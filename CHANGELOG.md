@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Security hardening from a full review of the server. Nothing here changes what a checked print sends to a printer.
+
+- **HTTP transport:** validate the `Host` header (loopback names, the bind address and `MCP_HTTP_ALLOWED_HOSTS` only), which stops DNS-rebinding pages. Refuse a present `Origin` that is not allowlisted, including when `MCP_HTTP_ALLOWED_ORIGINS` is empty (local pages still pass), and match an allowlist entry without a port on any port. Add `MCP_HTTP_TOKEN` bearer authentication and refuse to start on a non-loopback `MCP_HTTP_HOST` without it. A malformed request line or `Host` now gets an error response instead of ending the process. A failed start exits non-zero.
+- **`camera_snapshot`:** `save_path` writes only a new `.jpg`/`.jpeg` file and never overwrites or follows an existing entry. The RTSP frame is captured in a private temporary folder.
+- **Uploads:** `upload_file` and `upload_gcode` accept only regular `.gcode`/`.3mf` sources when the printer is not the configured one, and `upload_gcode` treats `gcode` text as a path only when it names a G-code file. A `host` named by a call with its own access code must be a bare hostname or address.
+- **Templates:** `save_template` writes only inside `BAMBU_TEMPLATE_DIR` (or the server's temporary folder); `list_templates` scans to a bounded depth and count.
+- **Bridge:** `bambu_network_config_dir`, `user_info` and unencrypted `use_ssl_for_*` are server configuration; per-call values need `MCP_ALLOW_CONFIG_ARG=1`. `country_code` must be two letters. The bridge configuration and certificate folders are created private (0700).
+- **Slicing:** a call can no longer switch to `prusaslicer`, `slic3r` or `cura` unless `SLICER_TYPE` selects it (or `MCP_ALLOW_EXECUTABLE_ARG=1`). `post_process` scripts in a process profile or template handed to a slice are dropped unless `BAMBU_ALLOW_POST_PROCESS=1`.
+- **Fusion:** the default Fusion MCP server arguments use the full 40-character commit instead of a 12-character prefix, which a tag of the same name could redirect. Existing `.env` files written by `fusion_mcp_setup` keep the short form until edited. `.env.bak-*` backups are ignored by Git and the extension packer.
+- **Code-CAD:** `requirements.lock` carries SHA-256 hashes for every wheel at the same versions, and `cad_setup` installs with `--require-hashes`.
+- **Hostile files:** every 3MF read goes through the bounded archive reader; an entry with bytes after its compressed stream is refused. XML that opens elements it never closes, or starts a tag inside another, is refused before tag scanning (previously quadratic time). The print preview ignores coordinates and arcs beyond two metres and never draws more than 1400 pixels a side. Component placements are budgeted, so nested empty assemblies cannot stall `counterpart_part_meshes`. A print source must be a regular file of bounded size before it is copied.
+- **Printer input:** a JSON report that is not an object is ignored instead of throwing in the status listener; FTPS downloads stop at the reported size and at a deadline; `delete_printer_file` refuses control characters and backslashes; job names in approval prompts are reduced to one bounded line; a non-numeric fan speed is refused. The native helper replaces control characters in protocol lines (rebuild it with `bambu-printer-mcp-native-setup`).
+- `MCP_DOTENV=0` skips loading `.env` from the working directory.
+- CI pins `actions/checkout` and `actions/setup-node` by commit in every workflow.
+
+Validation is offline: unit and stdio/HTTP MCP regressions with crafted files and mocked transports. No printer was contacted and no physical print was run. Scan to Make clients that pass `template_dir`, `bambu_network_config_dir`, `user_info` or a generic `slicer_type` per call need the matching server setting.
+
 ## [1.1.123] – 2026-12-16
 
 - Detect Bambu Authorization Control from `raw.fun` bit 29 (`0x20000000`, `MQTT_SIGNATURE_REQUIRED`), surface `mqttSignatureRequired` on `get_printer_status` when `raw.fun` is present, and emit an optional `printAdvisory` (`code: "authorization-control-active"`) on `counterpart_print_progress` when the active route requires unsigned local commands (macOS `bambu_native` or direct `lan_mqtt_ftps`). Kept separate from `problems[]` so idle status checks never trigger live print-failure alerts, and omitted when Developer Mode is enabled (`fun` bit 29 clear), on `bambu_network` / `bambu_connect` / Linux `bambu_native`, on status-only printers, or when `raw.fun` is absent.

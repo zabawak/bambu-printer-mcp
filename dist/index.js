@@ -28,6 +28,7 @@ import os from "node:os";
 import path from "path";
 import { createServer as createHttpServer } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
+import { bearerAllowed, hostAllowed, hostName, isLoopbackName, originAllowed, requestPath } from "./http-guard.js";
 import { STLManipulator, SLICER_TYPES, normalizeSlicerType, SlicerRunError, } from "./stl/stl-manipulator.js";
 import { BambuNetworkBridge, bridgeSnapshotRoot, describeBambuNetworkPrintError } from "./bambu-network-bridge.js";
 import { assertBambuNativeAvailable, bambuNativeControlsAvailable, bambuNativeUnavailableReason, interruptNativeOperations, validateBambuNativeMetadata, buildBambuNativeFanCommand, buildBambuNativeTemperatureCommand, printWithBambuNative, sendCommandWithBambuNative, uploadWithBambuNative, } from "./bambu-native.js";
@@ -48,7 +49,7 @@ import { BambuImplementation, assertDirectPrintSupported, checkedFile, defaultRe
 import { resolveStudioPrintOptions, usedNozzleCount } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
-import { loadSafe3mfArchive } from "./safety/archive.js";
+import { loadSafe3mfArchive, readSafe3mfArchive } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
 import { checkedSpoolModel, readSingleSpoolRequest } from "./counterpart/single-spool.js";
 import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
@@ -69,12 +70,16 @@ import { partMeshes, PART_MESHES_OUTPUT_SCHEMA } from "./counterpart/part-meshes
 import { MAKE_3MF_OUTPUT_SCHEMA, PRINT_PROGRESS_OUTPUT_SCHEMA, PRINTER_INFO_OUTPUT_SCHEMA } from "./counterpart/schemas.js";
 import { SELF_CHECK_OUTPUT_SCHEMA, selfCheck } from "./counterpart/self-check.js";
 import { DIAGNOSTICS_INPUT_PROPERTIES, DIAGNOSTICS_OUTPUT_SCHEMA, appVersion, buildDiagnostics, captureServerLog, diagnosticsBudget, jsonText, recordToolError, rememberSecretArguments, serverLogText, settingsSnapshot, toolErrorsText } from "./counterpart/diagnostics.js";
+import { assertRegularFile, isInsideDirectory } from "./safety/local-paths.js";
 import { parseProcessOverrides } from "./slicer/process-overrides.js";
 import { PRINT_QUALITY_PROPERTIES, withPrintQuality } from "./slicer/print-quality.js";
 import { FilamentSlotsError, PrinterRefusal, withPrintDispatch, markPrintCommandSent, printOutcome } from "./refusal.js";
 import { uploadProgressReporter } from "./upload-progress.js";
 import { machinePauseGcode, parsePauseLayers, pausedLayers, readPlateGcode } from "./slicer/layer-pauses.js";
-dotenv.config();
+// The working directory's .env is this server's own configuration file, and it can name executables. A server
+// started inside a folder someone else wrote (a cloned project) can opt out with MCP_DOTENV=0.
+if (!/^(?:0|false|no|off)$/i.test(process.env.MCP_DOTENV?.trim() ?? ""))
+    dotenv.config();
 // What the server writes to stderr is also kept for counterpart_diagnostics.
 captureServerLog();
 const CAD_ENABLED = cadEnabled();
@@ -1020,8 +1025,17 @@ function defaultSlicerPathFor(slicerType) {
     }
     return slicerType;
 }
+const GENERIC_SLICER_TYPES = new Set(["prusaslicer", "slic3r", "cura"]);
 function resolveSlicerConfig(args) {
     const slicerType = normalizeSlicerType(String(args?.slicer_type || DEFAULT_SLICER_TYPE));
+    // The Bambu-compatible slicers run through the checked profile pipeline. The generic ones load the caller's
+    // profile file as it is (which may name post-processing scripts) and run a bare command name, so a call may
+    // not switch to one: the server's SLICER_TYPE has to select it.
+    if (GENERIC_SLICER_TYPES.has(slicerType) && slicerType !== normalizeSlicerType(DEFAULT_SLICER_TYPE)
+        && !parseBooleanEnv(process.env.MCP_ALLOW_EXECUTABLE_ARG, false)) {
+        throw new Error(`slicer_type "${slicerType}" is selected by the server's SLICER_TYPE setting, not by a tool call. ` +
+            "Set SLICER_TYPE, or MCP_ALLOW_EXECUTABLE_ARG=1 to accept it per call.");
+    }
     const slicerPath = slicerType === "orca-slicer-api" ? "" : String(args?.slicer_path || process.env.SLICER_PATH || defaultSlicerPathFor(slicerType));
     const slicerProfile = String(args?.slicer_profile || DEFAULT_SLICER_PROFILE);
     return { slicerType, slicerPath, slicerProfile };
@@ -1074,6 +1088,22 @@ function normalizePath(pathValue) {
     if (!value)
         return "/mcp";
     return value.startsWith("/") ? value : `/${value}`;
+}
+function bridgeTlsFlag(rawValue, name) {
+    if (rawValue === undefined || Boolean(rawValue))
+        return true;
+    if (!parseBooleanEnv(process.env.MCP_ALLOW_CONFIG_ARG, false)) {
+        throw new Error(`${name}=false would send the printer's access code unencrypted. Set MCP_ALLOW_CONFIG_ARG=1 to accept it per call.`);
+    }
+    return false;
+}
+function bridgeCountryCode(rawValue) {
+    if (rawValue === undefined || String(rawValue).length === 0)
+        return undefined;
+    const value = String(rawValue).trim();
+    if (!/^[A-Za-z]{2}$/.test(value))
+        throw new Error("country_code must be a two-letter country code.");
+    return value.toUpperCase();
 }
 function parseCsvEnv(value) {
     if (!value)
@@ -1176,10 +1206,13 @@ function readRuntimeConfig() {
         statefulSession: parseBooleanEnv(process.env.MCP_HTTP_STATEFUL, true),
         enableJsonResponse: parseBooleanEnv(process.env.MCP_HTTP_JSON_RESPONSE, true),
         allowedOrigins: parseCsvEnv(process.env.MCP_HTTP_ALLOWED_ORIGINS),
+        allowedHosts: parseCsvEnv(process.env.MCP_HTTP_ALLOWED_HOSTS),
+        httpToken: process.env.MCP_HTTP_TOKEN?.trim() || undefined,
         blenderBridgeCommand: process.env.BLENDER_MCP_BRIDGE_COMMAND?.trim() || undefined,
         ffmpegPath: process.env.FFMPEG_PATH?.trim() || undefined,
         allowExecutableArg: parseBooleanEnv(process.env.MCP_ALLOW_EXECUTABLE_ARG, false),
         allowBridgeCommandArg: parseBooleanEnv(process.env.MCP_ALLOW_BRIDGE_COMMAND_ARG, false),
+        allowConfigArg: parseBooleanEnv(process.env.MCP_ALLOW_CONFIG_ARG, false),
     };
 }
 function expandUserPath(rawPath) {
@@ -1231,6 +1264,20 @@ function requireReadableFilePath(rawPath, label) {
     }
     return candidate;
 }
+const MAX_UPLOAD_SOURCE_BYTES = 2 * 1024 * 1024 * 1024;
+/**
+ * Uploads carry print files. A caller-named source with any other extension (a key, a config, a document)
+ * is refused before it is copied or sent anywhere.
+ */
+function requirePrintableUploadSource(filePath, label, trustedPrinter = false) {
+    // The configured printer may also be handed other files (a calibration table, a note); a printer named
+    // only by the call may not, or a call could send any local file to a host of its choosing.
+    if (!trustedPrinter && !/\.(?:gcode|gco|gc|3mf)$/i.test(filePath)) {
+        throw new Error(`${label} must be a .gcode or .3mf print file when the printer is not the configured one: ${filePath}`);
+    }
+    assertRegularFile(filePath, label, MAX_UPLOAD_SOURCE_BYTES);
+    return filePath;
+}
 function writeGcodeContentToTempFile(filename, gcode) {
     fs.mkdirSync(TEMP_DIR, { recursive: true });
     const cleanupDir = fs.mkdtempSync(path.join(TEMP_DIR, "upload-gcode-"));
@@ -1239,19 +1286,21 @@ function writeGcodeContentToTempFile(filename, gcode) {
     fs.writeFileSync(filePath, gcode);
     return { filePath, cleanupDir };
 }
-function resolveUploadGcodeSource(args) {
+function resolveUploadGcodeSource(args, trustedPrinter = false) {
     const gcodePath = args.gcode_path !== undefined ? String(args.gcode_path) : "";
     const gcode = args.gcode !== undefined ? String(args.gcode) : "";
     if (gcodePath && gcode) {
         throw new Error("Provide either gcode_path or gcode, not both.");
     }
     if (gcodePath) {
-        return { filePath: requireReadableFilePath(gcodePath, "gcode_path") };
+        return { filePath: requirePrintableUploadSource(requireReadableFilePath(gcodePath, "gcode_path"), "gcode_path", trustedPrinter) };
     }
     if (!gcode) {
         throw new Error("Missing required parameter: gcode or gcode_path");
     }
-    const detectedPath = readableFilePathFromString(gcode);
+    // Only a value that reads as a G-code file name is treated as a path; any other text is G-code content,
+    // so this argument cannot be used to send an unrelated local file to the printer.
+    const detectedPath = /\.(?:gcode|gco|gc)$/i.test(gcode.trim()) ? readableFilePathFromString(gcode) : undefined;
     if (detectedPath) {
         return { filePath: detectedPath };
     }
@@ -1388,19 +1437,34 @@ function sanitizeTemplateName(templateName) {
         .replace(/\s+/g, "_")
         .replace(/[^A-Za-z0-9/_-]/g, "_");
 }
+const TEMPLATE_SCAN_MAX_DEPTH = 6;
+const TEMPLATE_SCAN_MAX_DIRS = 2000;
+const TEMPLATE_SCAN_MAX_ENTRIES = 5000;
 function scanTemplateRegistry(templateDir) {
     if (!fs.existsSync(templateDir)) {
         return [];
     }
     const allowedExtensions = new Set([".3mf", ".json", ".config"]);
     const entries = [];
-    const stack = [templateDir];
-    while (stack.length > 0) {
-        const currentDir = stack.pop();
-        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+    // A template folder is shallow and small. The bounds keep a mistaken root (a home folder, "/") from
+    // walking the whole disk on the event loop.
+    const stack = [{ dir: templateDir, depth: 0 }];
+    let visited = 0;
+    while (stack.length > 0 && visited < TEMPLATE_SCAN_MAX_DIRS && entries.length < TEMPLATE_SCAN_MAX_ENTRIES) {
+        const { dir: currentDir, depth } = stack.pop();
+        visited += 1;
+        let listing;
+        try {
+            listing = fs.readdirSync(currentDir, { withFileTypes: true });
+        }
+        catch {
+            continue;
+        }
+        for (const entry of listing) {
             const fullPath = path.join(currentDir, entry.name);
             if (entry.isDirectory()) {
-                stack.push(fullPath);
+                if (depth < TEMPLATE_SCAN_MAX_DEPTH && !entry.name.startsWith("."))
+                    stack.push({ dir: fullPath, depth: depth + 1 });
                 continue;
             }
             const extension = path.extname(entry.name).toLowerCase();
@@ -1566,11 +1630,24 @@ class BambuPrinterMCPServer {
     bridgeOptionsFromArgs(args, toolName) {
         return {
             bridgeCommand: this.resolveExecutableSelectorArg(args?.bridge_command, toolName, "bridge_command", true),
-            configDir: args?.bambu_network_config_dir !== undefined ? String(args.bambu_network_config_dir) : undefined,
-            countryCode: args?.country_code !== undefined ? String(args.country_code) : undefined,
-            userInfo: args?.user_info !== undefined ? String(args.user_info) : undefined,
+            configDir: this.resolveConfigArg(args?.bambu_network_config_dir, toolName, "bambu_network_config_dir", "BAMBU_NETWORK_CONFIG_DIR"),
+            countryCode: bridgeCountryCode(args?.country_code),
+            userInfo: this.resolveConfigArg(args?.user_info, toolName, "user_info", "BAMBU_NETWORK_USER_INFO"),
             timeoutMs: args?.timeout_ms !== undefined ? Number(args.timeout_ms) : undefined,
         };
+    }
+    /**
+     * Settings that decide where the bridge keeps its session and which Bambu account it acts as belong to the
+     * person who configured the server, not to a tool call.
+     */
+    resolveConfigArg(rawValue, toolName, argumentName, envName) {
+        if (rawValue === undefined || String(rawValue).length === 0)
+            return undefined;
+        if (!this.runtimeConfig.allowConfigArg) {
+            throw new Error(`${toolName}: ${argumentName} is read from server configuration (${envName}), not from a tool call. ` +
+                `Set MCP_ALLOW_CONFIG_ARG=1 to accept ${argumentName} per call.`);
+        }
+        return String(rawValue);
     }
     resolveExecutableSelectorArg(rawValue, toolName, argumentName, allowLegacyBridgeArg = false) {
         if (rawValue === undefined) {
@@ -1606,8 +1683,7 @@ class BambuPrinterMCPServer {
         const { slicerType, slicerPath, slicerProfile } = this.resolveSlicerConfigFromArgs(args, "print_3mf_bambu_network");
         let threeMFPath = String(args.three_mf_path);
         const JSZip = (await import('jszip')).default;
-        const zipData = fs.readFileSync(threeMFPath);
-        const zip = await JSZip.loadAsync(zipData);
+        const { zip } = await readSafe3mfArchive(threeMFPath);
         const hasGcode = Object.values(zip.files).some(entry => !entry.dir && /\.gcode$/i.test(entry.name));
         if (hasGcode) {
             return { threeMFPath, autoSliced: false };
@@ -1826,8 +1902,9 @@ class BambuPrinterMCPServer {
                 dst_file: remoteFileName,
                 dev_name: String(args?.dev_name || ""),
                 dev_ip: devIp,
-                use_ssl_for_ftp: args?.use_ssl_for_ftp !== undefined ? Boolean(args.use_ssl_for_ftp) : true,
-                use_ssl_for_mqtt: args?.use_ssl_for_mqtt !== undefined ? Boolean(args.use_ssl_for_mqtt) : true,
+                // The access code travels on these connections: a call cannot turn their encryption off.
+                use_ssl_for_ftp: bridgeTlsFlag(args?.use_ssl_for_ftp, "use_ssl_for_ftp"),
+                use_ssl_for_mqtt: bridgeTlsFlag(args?.use_ssl_for_mqtt, "use_ssl_for_mqtt"),
                 username: String(args?.username || "bblp"),
                 password,
                 task_bed_leveling: studio.task_bed_leveling,
@@ -2148,8 +2225,7 @@ class BambuPrinterMCPServer {
         }
         try {
             const JSZip = (await import('jszip')).default;
-            const zipData = fs.readFileSync(sourcePath);
-            const zip = await JSZip.loadAsync(zipData);
+            const { zip } = await readSafe3mfArchive(sourcePath);
             const hasGcode = Object.keys(zip.files).some((fileName) => fileName.match(/Metadata\/plate_\d+\.gcode/i) || fileName.endsWith('.gcode'));
             if (hasGcode) {
                 return sourcePath;
@@ -2233,6 +2309,14 @@ class BambuPrinterMCPServer {
         const resolvedTemplateDir = templateDir && templateDir.trim().length > 0
             ? templateDir
             : DEFAULT_TEMPLATE_DIR;
+        // Saving copies a file over whatever has that name. Only the configured template folder (or the server's
+        // own temporary folder) may receive it, so a call cannot replace a settings file elsewhere on disk.
+        if (!this.runtimeConfig.allowConfigArg
+            && !isInsideDirectory(DEFAULT_TEMPLATE_DIR, resolvedTemplateDir) && !isInsideDirectory(TEMP_DIR, resolvedTemplateDir)) {
+            throw new Error(`save_template writes only inside the configured template folder (${DEFAULT_TEMPLATE_DIR}). ` +
+                "Set BAMBU_TEMPLATE_DIR to the folder you want, or MCP_ALLOW_CONFIG_ARG=1 to accept template_dir from a call.");
+        }
+        assertRegularFile(sourcePath, "source_path", 512 * 1024 * 1024);
         fs.mkdirSync(resolvedTemplateDir, { recursive: true });
         const sourceBaseName = path.basename(sourcePath);
         const extension = path.extname(sourceBaseName).toLowerCase();
@@ -2759,9 +2843,9 @@ class BambuPrinterMCPServer {
                             properties: {
                                 connect: { type: "boolean", description: "When true, start the bridge command and run a handshake plus agent initialization probe." },
                                 bridge_command: { type: "string", description: "Override command for the FULU bridge host or macOS/WSL wrapper; defaults to BAMBU_NETWORK_BRIDGE_COMMAND. Per-call overrides require MCP_ALLOW_EXECUTABLE_ARG=1." },
-                                bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory." },
+                                bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory. Per-call values require MCP_ALLOW_CONFIG_ARG=1." },
                                 country_code: { type: "string", description: "BambuNetwork country code, such as US, used by the agent during startup." },
-                                user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string to pass to net.change_user after the agent starts." },
+                                user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string to pass to net.change_user after the agent starts; defaults to BAMBU_NETWORK_USER_INFO. Per-call values require MCP_ALLOW_CONFIG_ARG=1." },
                                 timeout_ms: { type: "number", description: "Bridge request timeout in milliseconds for the connect probe." }
                             }
                         }
@@ -2776,9 +2860,9 @@ class BambuPrinterMCPServer {
                                 payload: { type: "object", description: "JSON payload passed to the bridge method." },
                                 with_agent: { type: "boolean", description: "When true, initialize a BambuNetwork agent and add its agent id to the payload before calling the method." },
                                 bridge_command: { type: "string", description: "Override command for the FULU bridge host or macOS/WSL wrapper; defaults to BAMBU_NETWORK_BRIDGE_COMMAND. Per-call overrides require MCP_ALLOW_EXECUTABLE_ARG=1." },
-                                bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory." },
+                                bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory. Per-call values require MCP_ALLOW_CONFIG_ARG=1." },
                                 country_code: { type: "string", description: "BambuNetwork country code, such as US, used by the agent during startup." },
-                                user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string to pass to net.change_user after the agent starts." },
+                                user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string to pass to net.change_user after the agent starts; defaults to BAMBU_NETWORK_USER_INFO. Per-call values require MCP_ALLOW_CONFIG_ARG=1." },
                                 timeout_ms: { type: "number", description: "Bridge request timeout in milliseconds." }
                             },
                             required: ["method"]
@@ -2814,9 +2898,9 @@ class BambuPrinterMCPServer {
                                 task_name: { type: "string", description: "Optional project label when project_name is omitted. The submitted task name uses a unique inspected-job identity for safe resume." },
                                 config_filename: { type: "string", description: "Optional config 3MF path for cloud print; defaults to the same 3MF path." },
                                 bridge_command: { type: "string", description: "Override command for the FULU bridge host or macOS/WSL wrapper; defaults to BAMBU_NETWORK_BRIDGE_COMMAND. Per-call overrides require MCP_ALLOW_EXECUTABLE_ARG=1." },
-                                bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory." },
+                                bambu_network_config_dir: { type: "string", description: "Config/log directory used by the BambuNetwork agent; defaults to BAMBU_NETWORK_CONFIG_DIR or a user config directory. Per-call values require MCP_ALLOW_CONFIG_ARG=1." },
                                 country_code: { type: "string", description: "BambuNetwork country code, such as US, used by the agent during startup." },
-                                user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string to pass to net.change_user after the agent starts." },
+                                user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string to pass to net.change_user after the agent starts; defaults to BAMBU_NETWORK_USER_INFO. Per-call values require MCP_ALLOW_CONFIG_ARG=1." },
                                 timeout_ms: { type: "number", description: "Bridge request timeout in milliseconds." },
                                 slicer_type: { type: "string", enum: SLICER_SCHEMA_VALUES, description: "Slicer to use only if auto-slicing an unsliced 3MF; use orcaslicer-bambulab for FULU's fork." },
                                 slicer_path: { type: "string", description: "Path to the slicer executable for auto-slicing; defaults to value from env or a platform default. Per-call overrides require MCP_ALLOW_EXECUTABLE_ARG=1." },
@@ -2853,7 +2937,7 @@ class BambuPrinterMCPServer {
                         inputSchema: {
                             type: "object",
                             properties: {
-                                save_path: { type: "string", description: "Optional absolute path to write the JPEG to disk. If omitted, only the base64 payload is returned." },
+                                save_path: { type: "string", description: "Optional absolute path of a new .jpg or .jpeg file to write the frame to. An existing file is never overwritten. If omitted, only the base64 payload is returned." },
                                 timeout_ms: { type: "number", description: "Max ms to wait for a live frame (default 8000). A1/P1 cameras first replay a buffered frame, which is skipped, so a live frame takes about 3 s, longer on cold start." },
                                 bambu_model: { type: "string", description: "Printer model. Used to route to the correct protocol or fail fast on unsupported models. Defaults to BAMBU_MODEL." },
                                 experimental: { type: "boolean", description: "Deprecated and ignored. Earlier this flag let callers probe H2 series via the A1/P1 TCP-on-6000 path; live testing on an H2S confirmed H2 uses RTSP instead, so the flag has no effect now." },
@@ -2904,7 +2988,7 @@ class BambuPrinterMCPServer {
                     },
                     {
                         name: "upload_file",
-                        description: "Upload a local file to the Bambu Lab printer",
+                        description: "Upload a local file to the Bambu Lab printer. A printer other than the configured one accepts only .gcode and .3mf print files.",
                         inputSchema: {
                             type: "object",
                             properties: {
@@ -3982,7 +4066,7 @@ class BambuPrinterMCPServer {
                         if (!args?.filename) {
                             throw new Error("Missing required parameter: filename");
                         }
-                        const uploadSource = resolveUploadGcodeSource(args);
+                        const uploadSource = resolveUploadGcodeSource(args, sameDefaultHost);
                         try {
                             const uploadModel = await this.resolveBambuModel(args?.bambu_model);
                             result = await this.bambu.uploadFile(host, bambuSerial, bambuToken, uploadSource.filePath, String(args.filename), false, uploadModel);
@@ -3998,6 +4082,7 @@ class BambuPrinterMCPServer {
                         if (!args?.file_path || !args?.filename) {
                             throw new Error("Missing required parameters: file_path and filename");
                         }
+                        requirePrintableUploadSource(expandUserPath(String(args.file_path)), "file_path", sameDefaultHost);
                         if (String(args?.connection_mode || "").trim().toLowerCase() === "bambu_native") {
                             result = await this.uploadFileViaBambuNative(args, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal);
                         }
@@ -4609,8 +4694,7 @@ class BambuPrinterMCPServer {
                         let threeMFPath = String(args.three_mf_path);
                         // Inspect and auto-slice before upload. Preserve any failure instead of sending an unsliced project.
                         const JSZip = (await import('jszip')).default;
-                        const zipData = fs.readFileSync(threeMFPath);
-                        const zip = await JSZip.loadAsync(zipData);
+                        const { zip } = await readSafe3mfArchive(threeMFPath);
                         const hasGcode = Object.values(zip.files).some(entry => !entry.dir && /\.gcode$/i.test(entry.name));
                         const pauseLayers = parsePauseLayers(args?.pause_at_layers);
                         if (hasGcode && pauseLayers) {
@@ -5162,28 +5246,38 @@ class BambuPrinterMCPServer {
         }
     }
     async startHttp() {
-        const { httpHost, httpPort, httpPath, statefulSession, enableJsonResponse, allowedOrigins } = this.runtimeConfig;
+        const { httpHost, httpPort, httpPath, statefulSession, enableJsonResponse, allowedOrigins, allowedHosts, httpToken } = this.runtimeConfig;
+        if (!httpToken && !isLoopbackName(hostName(httpHost))) {
+            throw new Error(`MCP_HTTP_HOST=${httpHost} exposes every printer tool beyond this computer. Set MCP_HTTP_TOKEN to a long random ` +
+                "value (clients send it as Authorization: Bearer <token>), or bind to 127.0.0.1.");
+        }
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: statefulSession ? () => randomUUID() : undefined,
             enableJsonResponse,
         });
         await this.server.connect(transport);
         const httpServer = createHttpServer(async (req, res) => {
-            const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
-            if (url.pathname !== httpPath) {
-                res.writeHead(404);
-                res.end("Not found");
-                return;
+            const refuse = (status, text) => {
+                if (!res.headersSent)
+                    res.writeHead(status, status === 401 ? { "www-authenticate": "Bearer" } : undefined);
+                res.end(text);
+            };
+            try {
+                if (requestPath(req.url) !== httpPath)
+                    return refuse(404, "Not found");
+                // A rebinding page reaches this socket under its own name; only expected Host values pass.
+                if (!hostAllowed(req.headers.host, httpHost, allowedHosts))
+                    return refuse(403, "Forbidden");
+                if (!originAllowed(req.headers.origin, allowedOrigins))
+                    return refuse(403, "Forbidden");
+                if (!bearerAllowed(req.headers.authorization, httpToken))
+                    return refuse(401, "Unauthorized");
+                await transport.handleRequest(req, res);
             }
-            if (allowedOrigins.size > 0) {
-                const origin = req.headers.origin ?? "";
-                if (origin && !allowedOrigins.has(origin)) {
-                    res.writeHead(403);
-                    res.end("Forbidden");
-                    return;
-                }
+            catch (error) {
+                console.error("[MCP HTTP]", error instanceof Error ? error.message : error);
+                refuse(400, "Bad request");
             }
-            await transport.handleRequest(req, res);
         });
         httpServer.listen(httpPort, httpHost, () => {
             console.error(`Bambu Printer MCP server running on http://${httpHost}:${httpPort}${httpPath}`);
@@ -5202,4 +5296,4 @@ class BambuPrinterMCPServer {
 const server = new BambuPrinterMCPServer();
 process.once("SIGINT", () => { void server.shutdown(130); });
 process.once("SIGTERM", () => { void server.shutdown(143); });
-server.run().catch(console.error);
+server.run().catch((error) => { console.error(error); process.exitCode = 1; });

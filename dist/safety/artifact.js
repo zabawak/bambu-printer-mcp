@@ -40,7 +40,14 @@ export async function withPrinterOperation(_host, serial, operation) {
  * Inspect and send a private copy, so changes to the user's source cannot change the job. `root` is where the copy
  * goes (the system temporary folder unless the bridge host needs it in a folder its container mounts).
  */
+const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024 * 1024;
 export async function withPrintSnapshot(source, operation, root = os.tmpdir()) {
+    // Checked before anything is copied: a device, a pipe or an oversized file would fill the temporary folder.
+    const stats = await fs.stat(source);
+    if (!stats.isFile())
+        throw new Error(`Print source is not a regular file: ${source}`);
+    if (stats.size > MAX_SNAPSHOT_BYTES)
+        throw new Error(`Print source is larger than ${MAX_SNAPSHOT_BYTES / 1024 / 1024 / 1024} GiB: ${source}`);
     const directory = await fs.mkdtemp(path.join(root, "bambu-print-"));
     // Register before any operation can exit without unwinding its finally.
     ownedSnapshots.add(directory);

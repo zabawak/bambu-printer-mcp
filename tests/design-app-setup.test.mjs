@@ -423,7 +423,7 @@ test("fusion_mcp_setup installs on macOS only and reports a server without a .en
 
 test("the Fusion bridge's default server and the add-in setup installs come from one pinned commit", () => {
   assert.equal(FUSION_ADDIN_PIN.commit.slice(0, 12), FUSION_MCP_PIN);
-  assert.deepEqual(FUSION_MCP_DEFAULT_ARGS, ["--from", `git+https://github.com/${FUSION_ADDIN_PIN.repository}@${FUSION_MCP_PIN}`, "fusion360-mcp-server", "--mode", "socket"]);
+  assert.deepEqual(FUSION_MCP_DEFAULT_ARGS, ["--from", `git+https://github.com/${FUSION_ADDIN_PIN.repository}@${FUSION_ADDIN_PIN.commit}`, "fusion360-mcp-server", "--mode", "socket"]);
   assert.equal(Object.keys(FUSION_ADDIN_PIN.files).length, 10);
   for (const name of ["blender_mcp_setup", "fusion_mcp_setup"]) {
     assert.equal(TOOL_ANNOTATIONS[name].readOnlyHint, false, `${name} writes files`);

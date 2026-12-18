@@ -168,6 +168,8 @@ export class CadEngine {
                     python,
                     "--only-binary",
                     ":all:",
+                    // Every wheel must match a SHA-256 recorded in the lock: a version pin alone trusts the index.
+                    "--require-hashes",
                     "--no-config",
                     path.join(ASSETS, "requirements.lock"),
                 ], opts);
@@ -360,7 +362,7 @@ export class CadEngine {
         }
         let matchesLock = installed.size > 0;
         for (const line of lock.split("\n")) {
-            const m = line.match(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;]+)\s*(;.*)?$/);
+            const m = line.match(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)\s*(;.*?)?\s*\\?\s*$/);
             if (!m)
                 continue;
             const have = installed.get(norm(m[1]));
