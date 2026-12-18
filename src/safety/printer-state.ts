@@ -93,6 +93,8 @@ export function readFreshPrinterStatus(printer: BambuClient, serial: string, tim
       if (complete || topic !== `device/${serial}/report`) return;
       let parsed: any;
       try { parsed = JSON.parse(payload.toString()); } catch { return; }
+      // Valid JSON need not be an object: `null` or a number is not a report.
+      if (!object(parsed)) return;
       if (object(parsed.print) && parsed.print.command === "push_status") {
         raw = { ...raw, ...parsed.print };
         receivedAt = Date.now();

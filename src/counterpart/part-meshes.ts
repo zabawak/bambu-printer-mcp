@@ -10,6 +10,7 @@
  * mcp-3D-printer-server.
  */
 import fs from "node:fs/promises";
+import { scannedXml } from "../slicer/3mf-xml.js";
 import path from "node:path";
 import type JSZip from "jszip";
 import { readSafe3mfArchive } from "../safety/archive.js";
@@ -19,6 +20,8 @@ import { COUNTERPART_CONTRACT } from "./schemas.js";
 const MAX_MODEL_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAX_DEPTH = 8;
+/** Component placements followed in one call, across every object asked for. */
+const MAX_PLACEMENTS = 1_000_000;
 /** All the STLs one call writes, together: about 200 MB of binary STL. Parts beyond it are listed in skipped. */
 export const MAX_TOTAL_TRIANGLES = 4_000_000;
 const ROOT = "3D/3dmodel.model";
@@ -79,7 +82,7 @@ function modelReader(zip: JSZip) {
       if (bytes.length > MAX_MODEL_BYTES) result = `its model part ${name} is larger than ${MAX_MODEL_BYTES / 1024 / 1024} MiB`;
       else if (total > MAX_TOTAL_BYTES) result = `the 3MF's model parts are larger than ${MAX_TOTAL_BYTES / 1024 / 1024} MiB in all`;
       else {
-        const text = bytes.toString("utf8");
+        const text = scannedXml(bytes.toString("utf8"), name, ["object", "mesh"]);
         const unit = /<(?:\w+:)?model\b[^>]*\bunit="(\w+)"/.exec(text)?.[1] ?? "millimeter";
         const objects = new Map<string, string>();
         // An <object .../> closes itself: its (empty) body never runs on into the next object's.
@@ -127,8 +130,10 @@ function parseMesh(model: ModelFile, file: string, id: string, mesh: string): Pa
 }
 
 /** An object's triangles in the build frame: its own mesh, or its components' meshes, each through its transform. */
-async function collect(read: ReturnType<typeof modelReader>, file: string, id: string, transform: number[], out: number[], budget: number, depth = 0): Promise<string | undefined> {
+async function collect(read: ReturnType<typeof modelReader>, file: string, id: string, transform: number[], out: number[], budget: number, depth = 0, visits = { count: 0 }): Promise<string | undefined> {
   if (depth > MAX_DEPTH) return "its components nest too deeply";
+  // Depth alone does not bound the work: components that each place several more multiply at every level.
+  if (++visits.count > MAX_PLACEMENTS) return `it places more than ${MAX_PLACEMENTS} components`;
   const model = await read(file);
   if (typeof model === "string") return model;
   const body = model.objects.get(id);
@@ -153,7 +158,7 @@ async function collect(read: ReturnType<typeof modelReader>, file: string, id: s
     const child = /\bobjectid="(\d+)"/.exec(component[1])?.[1];
     if (!child) continue;
     const childFile = /\b(?:\w+:)?path="\/?([^"]+)"/.exec(component[1])?.[1] ?? file;
-    const problem = await collect(read, childFile, child, compose(matrix(/\btransform="([^"]+)"/.exec(component[1])?.[1]), transform), out, budget, depth + 1);
+    const problem = await collect(read, childFile, child, compose(matrix(/\btransform="([^"]+)"/.exec(component[1])?.[1]), transform), out, budget, depth + 1, visits);
     if (problem) return problem;
   }
   return undefined;
@@ -211,6 +216,7 @@ export async function partMeshes(args: Record<string, unknown>): Promise<PartMes
   const parts: PartMesh[] = [];
   const skipped: NonNullable<PartMeshes["skipped"]> = [];
   let written = 0;
+  const visits = { count: 0 };
   try {
   for (const plate of plates.plates) if (plate.parts_truncated)
     skipped.push({ id: `plate ${plate.index + 1}`, name: plate.name, reason: `${plate.parts_truncated} more parts beyond the first 1000 on this plate were not read` });
@@ -236,8 +242,8 @@ export async function partMeshes(args: Record<string, unknown>): Promise<PartMes
       try {
         const placed = matrix(/\btransform="([^"]+)"/.exec(item)?.[1]);
         const budget = MAX_TOTAL_TRIANGLES - written;
-        problem = component === undefined ? await collect(read, ROOT, objectId!, placed, triangles, budget)
-          : await collect(read, file, String(part.object_id), compose(matrix(/\btransform="([^"]+)"/.exec(component)?.[1]), placed), triangles, budget);
+        problem = component === undefined ? await collect(read, ROOT, objectId!, placed, triangles, budget, 0, visits)
+          : await collect(read, file, String(part.object_id), compose(matrix(/\btransform="([^"]+)"/.exec(component)?.[1]), placed), triangles, budget, 0, visits);
       } catch (error) {
         // A malformed transform spoils this part only: it is listed with why, and the others are still written.
         if (!(error instanceof PartMeshesError)) throw error;

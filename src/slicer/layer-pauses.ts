@@ -1,4 +1,6 @@
+import { readSafe3mfArchive } from "../safety/archive.js";
 import fs from "node:fs";
+import { scannedXml } from "./3mf-xml.js";
 import JSZip from "jszip";
 
 /**
@@ -59,13 +61,13 @@ function xmlAttr(tag: string, name: string): string | undefined {
 export async function readProjectCustomGcodes(threeMfPath: string, plate = 1): Promise<CustomGcodeInfo | undefined> {
   let zip: JSZip;
   try {
-    zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
+    zip = await (await readSafe3mfArchive(threeMfPath)).zip;
   } catch {
     return undefined;
   }
   const file = zip.file(/^Metadata\/custom_gcode_per_layer\.xml$/i)[0];
   if (!file) return undefined;
-  const xml = await file.async("string");
+  const xml = scannedXml(await file.async("string"), "Metadata/custom_gcode_per_layer.xml", ["plate"]);
   for (const block of xml.match(/<plate>[\s\S]*?<\/plate>/g) ?? []) {
     const info = /<plate_info\b[^>]*>/.exec(block)?.[0];
     if (Number(info ? xmlAttr(info, "id") : NaN) !== plate) continue;
@@ -91,7 +93,7 @@ export async function readProjectCustomGcodes(threeMfPath: string, plate = 1): P
 
 /** The plate's G-code text inside a sliced 3MF. */
 export async function readPlateGcode(threeMfPath: string, plate = 1): Promise<string | undefined> {
-  const zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
+  const zip = await (await readSafe3mfArchive(threeMfPath)).zip;
   const exact = zip.file(`Metadata/plate_${plate}.gcode`);
   const file = exact ?? zip.file(/^Metadata\/plate_\d+\.gcode$/)[0];
   return file ? file.async("string") : undefined;

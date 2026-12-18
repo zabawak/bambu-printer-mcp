@@ -59,3 +59,69 @@ export async function normalize3mfMetadata(filePath) {
         await fs.rm(staged, { force: true }).catch(() => { });
     }
 }
+/**
+ * Whether the tag-scanning patterns used on 3MF XML run in linear time on this text. They read an element as
+ * "<tag ...> body </tag>", which is slow without bound when a file opens elements it never closes or starts a
+ * tag inside another: no slicer writes either. Checks, in one pass, that no tag contains "<" and that each
+ * named element is closed as often as it is opened, never closing first.
+ */
+export function scannableXml(text, tags) {
+    const depth = new Map(tags.map(tag => [tag, 0]));
+    let at = 0;
+    for (;;) {
+        const open = text.indexOf("<", at);
+        if (open < 0)
+            break;
+        if (text.startsWith("<!--", open)) {
+            const end = text.indexOf("-->", open + 4);
+            if (end < 0)
+                return false;
+            at = end + 3;
+            continue;
+        }
+        if (text.startsWith("<![CDATA[", open)) {
+            const end = text.indexOf("]]>", open + 9);
+            if (end < 0)
+                return false;
+            at = end + 3;
+            continue;
+        }
+        const close = text.indexOf(">", open + 1);
+        if (close < 0)
+            return false;
+        const inner = text.indexOf("<", open + 1);
+        if (inner >= 0 && inner < close)
+            return false;
+        at = close + 1;
+        if (depth.size === 0)
+            continue;
+        const closing = text.charCodeAt(open + 1) === 47;
+        const nameStart = open + (closing ? 2 : 1);
+        let nameEnd = nameStart;
+        for (; nameEnd < close && nameEnd - nameStart < 80; nameEnd++) {
+            const code = text.charCodeAt(nameEnd);
+            // Stops at whitespace, "/" and ">": the end of an element name.
+            if (code <= 32 || code === 47 || code === 62)
+                break;
+        }
+        const qualified = text.slice(nameStart, nameEnd);
+        const name = qualified.slice(qualified.lastIndexOf(":") + 1);
+        const current = depth.get(name);
+        if (current === undefined)
+            continue;
+        if (closing) {
+            if (current === 0)
+                return false;
+            depth.set(name, current - 1);
+        }
+        else if (text.charCodeAt(close - 1) !== 47)
+            depth.set(name, current + 1);
+    }
+    return [...depth.values()].every(count => count === 0);
+}
+/** The text when its elements can be scanned safely; a file that cannot be is refused by name. */
+export function scannedXml(text, name, tags) {
+    if (text && !scannableXml(text, tags))
+        throw new Error(`${name} is not well-formed XML and cannot be read.`);
+    return text;
+}

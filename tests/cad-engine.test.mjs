@@ -545,7 +545,7 @@ async function staleRuntime(t, { lockDrift = false, smokeOk = true, runtime, smo
   await fs.writeFile(path.join(root, "runtime", "pyvenv.cfg"), "home = /x\nversion_info = 3.12.9\n");
   let first = true;
   for (const line of lock.split("\n")) {
-    const m = line.match(/^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;]+)\s*(;.*)?$/);
+    const m = line.match(/^\s*([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)\s*(;.*?)?\s*\\?\s*$/);
     if (!m || m[3]) continue; // pins behind environment markers may be absent
     const version = lockDrift && first ? `${m[2]}.post1` : m[2];
     first = false;

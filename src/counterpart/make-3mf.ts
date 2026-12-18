@@ -17,6 +17,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import { SaxesParser } from "saxes";
+import { scannableXml } from "../slicer/3mf-xml.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { readSafe3mfArchive } from "../safety/archive.js";
@@ -446,7 +447,9 @@ export async function writeCadProject3mf(manifest: unknown, partsDir: string, in
       const cap = name.toLowerCase().endsWith(".model") ? MAX_EDIT_MODEL_BYTES : MAX_EDIT_SETTINGS_BYTES;
       if (bytes.length > cap || (textBytes += bytes.length) > MAX_EDIT_TOTAL_BYTES)
         fail(`The base 3MF's ${name} is too large to edit (settings up to ${MAX_EDIT_SETTINGS_BYTES / 1024 / 1024} MiB, a model part up to ${MAX_EDIT_MODEL_BYTES / 1024 / 1024} MiB, ${MAX_EDIT_TOTAL_BYTES / 1024 / 1024} MiB in all).`);
-      files.set(name, bytes.toString("utf8"));
+      const text = bytes.toString("utf8");
+      if (!scannableXml(text, ["object", "part"])) fail(`The base 3MF's ${name} is not well-formed XML.`);
+      files.set(name, text);
     }
     return files.get(name)!;
   };

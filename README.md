@@ -683,7 +683,7 @@ Two transports are wired in, picked by `bambu_model`:
 }
 ```
 
-Returns `{ status, format: "image/jpeg", sizeBytes, base64, savedTo?, transport }`. `transport` is `"tcp-6000"` or `"rtsps-322"` so callers can tell which path produced the frame. Pass `save_path` to also write the bytes to disk; otherwise only the base64 payload is returned.
+Returns `{ status, format: "image/jpeg", sizeBytes, base64, savedTo?, transport }`. `transport` is `"tcp-6000"` or `"rtsps-322"` so callers can tell which path produced the frame. Pass `save_path` (a new `.jpg` or `.jpeg` file; an existing file is never overwritten) to also write the bytes to disk; otherwise only the base64 payload is returned.
 
 #### counterpart_print_record
 
@@ -1580,7 +1580,7 @@ next to the Blender ones in your env file:
 
 ```bash
 FUSION_MCP_COMMAND=uvx
-FUSION_MCP_ARGS='["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b","fusion360-mcp-server","--mode","socket"]'
+FUSION_MCP_ARGS='["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b4a705228acc2f3b75aff7dcfd758","fusion360-mcp-server","--mode","socket"]'
 FUSION_MCP_TIMEOUT_MS=180000
 FUSION_MCP_HOST=localhost
 # The default here; Blender's MCP add-on holds the add-in's own default, 9876.

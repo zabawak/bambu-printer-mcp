@@ -3,6 +3,7 @@ npm-debug.log
 *.tsbuildinfo
 .env
 .env.local
+.env.bak-*
 temp/
 *.log
 .DS_Store

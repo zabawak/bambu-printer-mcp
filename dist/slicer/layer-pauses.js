@@ -1,5 +1,5 @@
-import fs from "node:fs";
-import JSZip from "jszip";
+import { readSafe3mfArchive } from "../safety/archive.js";
+import { scannedXml } from "./3mf-xml.js";
 /**
  * Pause-at-layer for Bambu-compatible slicer CLIs ("Add pause" in Bambu Studio
  * and OrcaSlicer). The slicer writes the machine's own machine_pause_gcode
@@ -41,7 +41,7 @@ function xmlAttr(tag, name) {
 export async function readProjectCustomGcodes(threeMfPath, plate = 1) {
     let zip;
     try {
-        zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
+        zip = await (await readSafe3mfArchive(threeMfPath)).zip;
     }
     catch {
         return undefined;
@@ -49,7 +49,7 @@ export async function readProjectCustomGcodes(threeMfPath, plate = 1) {
     const file = zip.file(/^Metadata\/custom_gcode_per_layer\.xml$/i)[0];
     if (!file)
         return undefined;
-    const xml = await file.async("string");
+    const xml = scannedXml(await file.async("string"), "Metadata/custom_gcode_per_layer.xml", ["plate"]);
     for (const block of xml.match(/<plate>[\s\S]*?<\/plate>/g) ?? []) {
         const info = /<plate_info\b[^>]*>/.exec(block)?.[0];
         if (Number(info ? xmlAttr(info, "id") : NaN) !== plate)
@@ -76,7 +76,7 @@ export async function readProjectCustomGcodes(threeMfPath, plate = 1) {
 }
 /** The plate's G-code text inside a sliced 3MF. */
 export async function readPlateGcode(threeMfPath, plate = 1) {
-    const zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
+    const zip = await (await readSafe3mfArchive(threeMfPath)).zip;
     const exact = zip.file(`Metadata/plate_${plate}.gcode`);
     const file = exact ?? zip.file(/^Metadata\/plate_\d+\.gcode$/)[0];
     return file ? file.async("string") : undefined;

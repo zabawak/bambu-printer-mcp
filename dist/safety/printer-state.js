@@ -106,6 +106,9 @@ export function readFreshPrinterStatus(printer, serial, timeoutMs = 5000) {
             catch {
                 return;
             }
+            // Valid JSON need not be an object: `null` or a number is not a report.
+            if (!object(parsed))
+                return;
             if (object(parsed.print) && parsed.print.command === "push_status") {
                 raw = { ...raw, ...parsed.print };
                 receivedAt = Date.now();

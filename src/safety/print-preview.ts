@@ -25,6 +25,10 @@ export interface PrintPreview {
 
 const BACKGROUND = [245, 245, 247];
 const MAX_PIXELS = 1400;
+/** Coordinates and arc radii beyond this (mm) are not part of any print these printers can make. */
+const MAX_DRAWN_COORDINATE = 2000;
+const MAX_ARC_STEPS = 4096;
+const drawable = (value: number) => Number.isFinite(value) && Math.abs(value) <= MAX_DRAWN_COORDINATE;
 
 function parseColour(value: unknown): [number, number, number] | undefined {
   const match = typeof value === "string" ? /^#?([0-9a-f]{6})/i.exec(value.trim()) : null;
@@ -106,6 +110,8 @@ export function extrusionSegments(gcode: string): { segments: Segment[]; layers:
     const nx = value("X"), ny = value("Y"), nz = value("Z"), ne = value("E");
     const tx = nx === undefined ? x : absoluteXY ? nx : x + nx;
     const ty = ny === undefined ? y : absoluteXY ? ny : y + ny;
+    // No printer here is a metre wide. A move far outside any bed is not drawn: it would size the image.
+    if (!drawable(tx) || !drawable(ty)) { x = drawable(tx) ? tx : x; y = drawable(ty) ? ty : y; continue; }
     if (nz !== undefined) z = absoluteXY ? nz : z + nz;
     let extruding = false;
     if (ne !== undefined) {
@@ -121,9 +127,10 @@ export function extrusionSegments(gcode: string): { segments: Segment[]; layers:
         // Arc about its centre, swept clockwise (G2) or counter-clockwise (G3); the same end point is a full circle.
         const [cx, cy] = centre;
         const r = Math.hypot(x - cx, y - cy);
+        if (!drawable(r) || !drawable(cx) || !drawable(cy)) { x = tx; y = ty; continue; }
         let a0 = Math.atan2(y - cy, x - cx), a1 = Math.atan2(ty - cy, tx - cx);
         if (word === "G2") { while (a1 >= a0) a1 -= 2 * Math.PI; } else { while (a1 <= a0) a1 += 2 * Math.PI; }
-        const steps = Math.max(2, Math.ceil(Math.abs(a1 - a0) * r / 0.2));
+        const steps = Math.min(MAX_ARC_STEPS, Math.max(2, Math.ceil(Math.abs(a1 - a0) * r / 0.2)));
         let px = x, py = y;
         for (let i = 1; i <= steps; i++) {
           const a = a0 + (a1 - a0) * i / steps;
@@ -179,7 +186,8 @@ export function renderPrintPreview(gcode: string, colours: unknown[] = []): Prin
   minX -= margin; minY -= margin; maxX += margin; maxY += margin;
   const span = Math.max(maxX - minX, maxY - minY);
   // Fine enough for 0.3 mm ruler ticks (at least 4 px/mm) whenever the plate's drawn area allows.
-  const ppm = Math.min(8, Math.max(1, MAX_PIXELS / span));
+  // Never more than MAX_PIXELS on a side, whatever the file's coordinates claim.
+  const ppm = Math.min(8, MAX_PIXELS / Math.max(span, 1));
   const width = Math.max(1, Math.ceil((maxX - minX) * ppm)), height = Math.max(1, Math.ceil((maxY - minY) * ppm));
   const palette = (tool: number) => parseColour(colours[tool]) ?? [40, 40, 40];
   const used = new Set<number>();

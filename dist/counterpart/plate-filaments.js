@@ -1,3 +1,28 @@
+/**
+ * The project filaments each plate of a Bambu Studio / OrcaSlicer 3MF prints with, worked out the way Bambu Studio
+ * does it (v02.08.02.61), so a client asks the person to choose spools only for the filaments that plate uses.
+ *
+ * - A sliced plate: Studio's own record, Metadata/plate_N.json `filament_ids` (0-based), written from the slice.
+ * - An unsliced plate: PartPlate::get_extruders_under_cli (src/slic3r/GUI/PartPlate.cpp:1298-1420) over the objects
+ *   with an instance on the plate (model_settings.config <model_instance>; an instance with printable="0" in the
+ *   3dmodel.model build is skipped, PartPlate.cpp:1321):
+ *   - each volume's ModelVolume::get_extruders (src/libslic3r/Model.cpp:3357-3412): negative parts, support blockers
+ *     and enforcers print nothing; the volume's painted states (mmu_segmentation, `paint_color`); the volume's own
+ *     extruder after import (bbs_3mf.cpp:2363-2387 discards a lone volume's extruder), unless paint covers
+import { scannedXml } from "../slicer/3mf-xml.js";
+ *     every facet of a model part or all three features use other filaments;
+ *   - the object's layer-range extruders (Metadata/layer_config_ranges.xml, by 1-based model object index);
+ *   - the slicer resolves wall, solid and sparse infill individually, even with separate_filaments_for_features off;
+ *   - the support and support-interface filaments when the object (or the project) prints support or a raft;
+ *   - the plate's tool changes (Metadata/custom_gcode_per_layer.xml, CustomGCode::ToolChange = 2,
+ *     PartPlate.cpp:1263-1274).
+ * Painting is decoded as FacetsAnnotation::set_triangle_from_string (Model.cpp:4631-4650) and
+ * TriangleSelector::deserialize (src/libslic3r/TriangleSelector.cpp:2111-2139) read it; this is a reimplementation
+ * from that documented behaviour, not Studio's code.
+ *
+ * Only bounded metadata and mesh text are read; nothing is extracted or run.
+ */
+import { scannedXml } from "../slicer/3mf-xml.js";
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 const MAX_MESH_BYTES = 64 * 1024 * 1024;
 const MAX_MESH_TOTAL = 256 * 1024 * 1024;
@@ -8,6 +33,7 @@ const words = (value) => value
 const metadataOf = (block) => new Map([...block.matchAll(/<metadata\s+key="([^"]+)"\s+value="([^"]*)"\s*\/?>/g)].map(match => [match[1], match[2]]));
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings) {
+    scannedXml(settings, "Metadata/model_settings.config", ["object", "part"]);
     return [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
         // A part may be self-closing (<part id="1" subtype="normal_part"/>): it has no settings of its own.
         const parts = [...match[2].matchAll(/<part\b([^>]*?)(?:\/>|>([\s\S]*?)<\/part>)/g)].map(part => {
@@ -107,7 +133,7 @@ async function readPainting(zip, paths, limits) {
         }
         if (!bytes.includes("paint_color=\""))
             continue;
-        const text = bytes.toString("utf8");
+        const text = scannedXml(bytes.toString("utf8"), path, ["object"]);
         for (const object of text.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
             const paint = { states: new Set(), ownFilament: false };
             for (const triangle of object[2].matchAll(/<triangle\b([^>]*)\/?>/g)) {
@@ -146,7 +172,10 @@ async function configText(zip, name) {
     const bytes = await file.async("nodebuffer");
     if (bytes.length > MAX_TEXT_BYTES)
         throw new Error(`${name} is too large to read.`);
-    return bytes.toString("utf8");
+    // project_settings.config is JSON, whose strings may hold any character.
+    if (name.endsWith("project_settings.config"))
+        return bytes.toString("utf8");
+    return scannedXml(bytes.toString("utf8"), name, ["object", "plate", "part"]);
 }
 export async function studioSettings(zip, model) {
     let config = {};
@@ -179,6 +208,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     const componentCounts = new Map();
     const modelNames = new Map();
     // An <object .../> closes itself: its (empty) body never runs on into the next object's.
+    scannedXml(model, "3D/3dmodel.model", ["object"]);
     for (const object of model.matchAll(/<(?:\w+:)?object\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?object>)/g)) {
         const objectId = /\bid="(\d+)"/.exec(object[1])?.[1];
         if (!objectId)

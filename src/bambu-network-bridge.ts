@@ -161,7 +161,7 @@ export function bambuNetworkCertDir(configDir: string, env: NodeJS.ProcessEnv = 
 export function prepareBambuNetworkCertDir(configDir: string, env: NodeJS.ProcessEnv = process.env): string {
   const certDir = bambuNetworkCertDir(configDir, env);
   if (trimEnv(env.BAMBU_NETWORK_CERT_DIR)) return certDir;
-  fs.mkdirSync(certDir, { recursive: true });
+  fs.mkdirSync(certDir, { recursive: true, mode: 0o700 });
   for (const [name, { sha256, base64 }] of Object.entries(BAMBU_NETWORK_CERTIFICATES)) {
     const content = Buffer.from(base64, "base64");
     if (createHash("sha256").update(content).digest("hex") !== sha256) throw new Error(`Bundled Bambu certificate ${name} does not match its pinned SHA-256.`);
@@ -272,14 +272,14 @@ function clearStaleSnapshots(root: string, now = Date.now()): void {
  * written to, and the certificate folder.
  */
 export function bridgeContainerMounts(configDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  fs.mkdirSync(configDir, { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const folders = [path.resolve(configDir)];
   const snapshots = bridgeSnapshotRoot(env);
   if (snapshots) folders.push(path.resolve(snapshots));
   const certDir = trimEnv(env.BAMBU_NETWORK_CERT_DIR);
   if (certDir) {
     // Made here, so Docker doesn't create it (as root, inside the VM) for the mount.
-    fs.mkdirSync(certDir, { recursive: true });
+    fs.mkdirSync(certDir, { recursive: true, mode: 0o700 });
     folders.push(path.resolve(certDir));
   }
   const unique = [...new Set(folders)].filter((dir, _i, all) => !all.some(other => other !== dir && dir.startsWith(other + path.sep)));
@@ -372,7 +372,7 @@ export function bambuNetworkClientHeaders(configDir: string, env: NodeJS.Process
   try { deviceId = fs.readFileSync(idFile, "utf8").trim(); } catch { /* first start */ }
   if (!deviceId) {
     deviceId = randomUUID();
-    try { fs.mkdirSync(configDir, { recursive: true }); fs.writeFileSync(idFile, `${deviceId}\n`, { mode: 0o600 }); } catch { /* still send this run's id */ }
+    try { fs.mkdirSync(configDir, { recursive: true, mode: 0o700 }); fs.writeFileSync(idFile, `${deviceId}\n`, { mode: 0o600 }); } catch { /* still send this run's id */ }
   }
   return {
     "X-BBL-Client-Type": "slicer",
@@ -665,7 +665,7 @@ export class BambuNetworkBridge {
       return { agent: this.agentId, handshake: this.handshake };
     }
 
-    fs.mkdirSync(configDir, { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
     prepareBambuNetworkCertDir(configDir);
 
     this.handshake = await this.request("bridge.handshake", {}, options);

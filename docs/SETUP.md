@@ -106,7 +106,7 @@ BLENDER_MCP_TIMEOUT_MS=120000
 # --- Optional Autodesk Fusion through DMontgomery40/fusion360-mcp-server (faust-machines/fusion360-mcp-server with document binding) ---
 # fusion_mcp_setup with {"install": true} installs the add-in and adds these lines on macOS.
 FUSION_MCP_COMMAND=uvx
-FUSION_MCP_ARGS='["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b","fusion360-mcp-server","--mode","socket"]'
+FUSION_MCP_ARGS='["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b4a705228acc2f3b75aff7dcfd758","fusion360-mcp-server","--mode","socket"]'
 FUSION_MCP_TIMEOUT_MS=180000
 FUSION_MCP_HOST=localhost
 # The default here; Blender's MCP add-on holds the add-in's own default, 9876.
@@ -146,6 +146,9 @@ FUSION_MCP_PORT=9877
 | `BAMBU_NETWORK_USER_INFO` | | No | Sensitive runtime-compatible JSON for `net.change_user`; see [cloud authentication](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md#cloud-authentication) |
 | `FFMPEG_PATH` | `ffmpeg` | No | Trusted executable for RTSP camera snapshots |
 | `MCP_ALLOW_EXECUTABLE_ARG` | disabled | No | Enables per-call executable overrides; normally configure executables in server environment instead |
+| `MCP_ALLOW_CONFIG_ARG` | disabled | No | Lets a tool call set what is otherwise server configuration: `bambu_network_config_dir`, `user_info`, unencrypted bridge connections, and a `save_template` destination outside `BAMBU_TEMPLATE_DIR` |
+| `MCP_DOTENV` | enabled | No | Set to `0` to skip loading `.env` from the working directory, for a server started inside a folder you did not write |
+| `BAMBU_ALLOW_POST_PROCESS` | disabled | No | Keeps `post_process` scripts found in a process profile or template handed to a slice. By default they are dropped |
 | `BAMBU_TEMPLATE_DIR` | `~/Sync/bambu/templates` | No | Named slicing-template registry |
 | `BAMBU_TEMPLATE_3MF_PATH` | | No | Default template 3MF for slicing. A 3MF that carries its own process settings slices with them instead |
 | `TEMP_DIR` | private folder under the system temporary directory | No | Intermediate files; each server instance gets its own folder unless explicitly configured. A relative path is resolved against the server's working directory |
@@ -155,13 +158,15 @@ FUSION_MCP_PORT=9877
 | `MCP_HTTP_PATH` | `/mcp` | No | HTTP endpoint path (HTTP transport only) |
 | `MCP_HTTP_STATEFUL` | `true` | No | Enable stateful HTTP sessions |
 | `MCP_HTTP_JSON_RESPONSE` | `true` | No | Return structured JSON alongside text responses |
-| `MCP_HTTP_ALLOWED_ORIGINS` | | No | Comma-separated list of allowed CORS origins |
+| `MCP_HTTP_ALLOWED_ORIGINS` | | No | Comma-separated browser origins allowed to call the HTTP endpoint. An entry without a port (`http://localhost`) matches that origin on any port. When empty, only pages served from this computer (`localhost`, `127.0.0.1`) are accepted; requests without an `Origin` header (non-browser clients) are not affected |
+| `MCP_HTTP_TOKEN` | | When `MCP_HTTP_HOST` is not loopback | Shared secret for the HTTP transport. When set, every request must send `Authorization: Bearer <token>`. The server refuses to start on a non-loopback address without it |
+| `MCP_HTTP_ALLOWED_HOSTS` | | No | Extra `Host` names (comma-separated) the HTTP endpoint answers to, such as a LAN hostname. Loopback names and the bind address are always accepted; any other `Host` is refused, which stops DNS-rebinding pages |
 | `BLENDER_MCP_COMMAND` | | No | Trusted executable for a standard stdio Blender MCP server, e.g. full path to `uvx` |
 | `BLENDER_MCP_ARGS` | `[]` | No | JSON array of server arguments, e.g. `["blender-mcp"]`; no shell parsing |
 | `BLENDER_MCP_TIMEOUT_MS` | `120000` | No | Connection/discovery/call deadline, 100–300000 ms; interrupted edits are never retried automatically |
 | `BLENDER_MCP_BRIDGE_COMMAND` | | No | Legacy custom executable receiving `MCP_BLENDER_PAYLOAD`; separate from the standard MCP integration |
 | `FUSION_MCP_COMMAND` | | No | Trusted executable for the Fusion MCP server, normally `uvx` (or its full path) |
-| `FUSION_MCP_ARGS` | the pinned arguments | No | JSON array of server arguments; no shell parsing. The default is `["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b","fusion360-mcp-server","--mode","socket"]` |
+| `FUSION_MCP_ARGS` | the pinned arguments | No | JSON array of server arguments; no shell parsing. The default is `["--from","git+https://github.com/DMontgomery40/fusion360-mcp-server@86a3016a5a5b4a705228acc2f3b75aff7dcfd758","fusion360-mcp-server","--mode","socket"]` |
 | `FUSION_MCP_TIMEOUT_MS` | `180000` | No | Connection/discovery/call deadline, 100–600000 ms; interrupted calls are never retried automatically |
 | `FUSION_MCP_HOST` | `localhost` | No | Where the Fusion360MCP add-in listens, passed to the Fusion MCP server |
 | `FUSION_MCP_PORT` | `9877` | No | The add-in's port. This bridge passes it to the Fusion MCP server, and `fusion_mcp_status` with `launch: true` starts Fusion with `open -a "Autodesk Fusion" --env FUSION_MCP_PORT=<port>`. The add-in and faust's own default is 9876, which Blender's MCP add-on holds; Fusion started from the Dock gets no environment and uses 9876 |

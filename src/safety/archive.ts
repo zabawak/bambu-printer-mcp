@@ -7,7 +7,9 @@ import JSZip from 'jszip';
 export const MAX_PRINT_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
-const inflate = promisify(inflateRaw);
+const inflateWithInfo = promisify(inflateRaw) as unknown as (
+  data: Buffer, options: { maxOutputLength: number; info: true }
+) => Promise<{ buffer: Buffer; engine: { bytesWritten: number } }>;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const fail = (message: string): never => { throw new Error(`Print archive safety: ${message}`); };
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
@@ -165,9 +167,19 @@ export async function loadSafe3mfArchive(bytes: Buffer): Promise<JSZip> {
   const zip = new JSZip();
   for (const entry of entries) {
     let data: Buffer;
+    let consumed = 0;
     try {
-      data = entry.method === 0 ? entry.data! : await inflate(entry.data!, { maxOutputLength: Math.max(1, entry.uncompressed) });
+      if (entry.method === 0) data = entry.data!;
+      else {
+        const inflated = await inflateWithInfo(entry.data!, { maxOutputLength: Math.max(1, entry.uncompressed), info: true });
+        data = inflated.buffer;
+        consumed = inflated.engine.bytesWritten;
+      }
     } catch { return fail(`entry inflation exceeds its declared size or is corrupt: '${entry.name}'`); }
+    // A stream that ends before its declared compressed length leaves room for bytes no reader lists: a
+    // second local record a device that walks local headers might read instead of the inspected one.
+    if (entry.method !== 0 && consumed !== entry.data!.length) return fail(`entry has unused bytes after its compressed data: '${entry.name}'`);
+    if (entry.method === 0 && entry.data!.length !== entry.uncompressed) return fail(`stored entry size mismatch for '${entry.name}'`);
     if (data.length !== entry.uncompressed) return fail(`uncompressed entry size mismatch for '${entry.name}'`);
     if (crc32(data) !== entry.crc) return fail(`entry CRC mismatch for '${entry.name}'`);
     zip.file(entry.name, data, { dir: entry.name.endsWith('/'), createFolders: false });

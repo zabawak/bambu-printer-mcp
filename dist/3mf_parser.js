@@ -1,10 +1,9 @@
-import JSZip from 'jszip';
 import { parseStringPromise } from 'xml2js';
 import * as fs from 'fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
-import { readSafe3mfArchive } from './safety/archive.js';
+import { loadSafe3mfArchive, readSafe3mfArchive } from './safety/archive.js';
 // Parses Bambu Studio's JSON config data
 function parseBambuJSONConfig(jsonData) {
     const config = {};
@@ -88,7 +87,7 @@ const SLICER_SETTINGS_FILES = [
 ];
 /** Whether a 3MF carries a slicer settings file at all (readable or not). */
 export async function hasSlicerSettingsFile(filePath) {
-    const zip = await JSZip.loadAsync(await fs.readFile(filePath));
+    const zip = await (await readSafe3mfArchive(filePath)).zip;
     return SLICER_SETTINGS_FILES.some(name => zip.file(name));
 }
 async function parseBambuConfig(zip) {
@@ -209,7 +208,7 @@ export async function parse3MF(filePath) {
     console.error(`Parsing 3MF file: ${filePath}`);
     try {
         const data = await fs.readFile(filePath);
-        const zip = await JSZip.loadAsync(data);
+        const zip = await loadSafe3mfArchive(data);
         // List files for debugging
         // const fileList = Object.keys(zip.files);
         // console.error('Files in 3MF:', fileList);
@@ -233,7 +232,7 @@ export async function parse3MF(filePath) {
 /** Whether a 3MF carries its own Bambu Studio/Orca process (a designer's project, not a bare mesh archive). */
 export async function hasBambuProjectSettings(filePath) {
     try {
-        const zip = await JSZip.loadAsync(await fs.readFile(filePath));
+        const zip = await (await readSafe3mfArchive(filePath)).zip;
         const settings = zip.file('Metadata/project_settings.config');
         if (!settings)
             return false;
@@ -261,8 +260,7 @@ export async function withExtractedSettingsCleanup(operation) {
  * caller: it is named by content, so repeat calls reuse one file, and written whole before it is renamed into place.
  */
 export async function extractBambuTemplateSettings(filePath, outputDir, options = {}) {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const { zip } = await readSafe3mfArchive(filePath);
     const potentialFiles = SLICER_SETTINGS_FILES;
     for (const name of potentialFiles) {
         const file = zip.file(name);
@@ -302,8 +300,7 @@ const COLLAR_CHARM_ROLE_AMS_SLOTS = {
     outer: 4,
 };
 export async function analyzeCollarCharm3MF(filePath, plateIndex = 0) {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const { zip } = await readSafe3mfArchive(filePath);
     const plateName = `Metadata/plate_${plateIndex + 1}.json`;
     const plateFile = zip.file(plateName);
     if (!plateFile) {
@@ -383,8 +380,7 @@ export function getCollarCharmRolePolicy() {
     };
 }
 export async function analyze3MFAmsRequirements(filePath, plateIndex = 0) {
-    const data = await fs.readFile(filePath);
-    const zip = await JSZip.loadAsync(data);
+    const { zip } = await readSafe3mfArchive(filePath);
     const plateNumber = plateIndex + 1;
     const plateName = `Metadata/plate_${plateNumber}.json`;
     const plateFile = zip.file(plateName);

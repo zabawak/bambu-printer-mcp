@@ -33,6 +33,7 @@ tests/
 # Env / local secrets
 .env
 .env.local
+.env.bak-*
 .env.example
 bambu certs/
 bambu-mcp-config.json
